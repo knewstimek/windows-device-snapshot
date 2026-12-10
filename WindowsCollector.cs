@@ -63,6 +63,9 @@ namespace WindowsDeviceSnapshot
                 row => Value(row, "PNPDeviceID"), "Name", "InstanceId:PNPDeviceID", "State:ConfigManagerErrorCode");
 
             CollectDisks();
+            Query("Memory", Cim, "Win32_PhysicalMemory", null,
+                row => First(Value(row, "DeviceLocator"), Value(row, "Tag")),
+                "Slot:DeviceLocator", "Manufacturer", "PartNumber", "Serial:SerialNumber", "Capacity");
             Query("CPU", Cim, "Win32_Processor", null, row => Value(row, "DeviceID"),
                 "Name", "Manufacturer", "ProcessorId", "Architecture");
             Query("GPU", Cim, "Win32_VideoController", null, row => Value(row, "PNPDeviceID"),
@@ -123,6 +126,7 @@ namespace WindowsDeviceSnapshot
                 return key;
             }, "DiskNumber:Number", "Model:FriendlyName", "Serial:SerialNumber", "HardwareId:UniqueId",
                 "DiskGuid:Guid", "Bus:BusType", "PartitionStyle", "Capacity:Size");
+            CollectNvmeNamespaces();
             string systemDrive = Environment.GetEnvironmentVariable("SystemDrive");
             Query("Partition", Storage, "MSFT_Partition", null, row =>
             {
@@ -150,6 +154,27 @@ namespace WindowsDeviceSnapshot
             {
                 if (uint.TryParse(volume.Fields["VolumeSerial"], NumberStyles.None, CultureInfo.InvariantCulture, out uint serial))
                     volume.Fields["VolumeSerial"] = serial.ToString("X8", CultureInfo.InvariantCulture);
+            }
+        }
+
+        private void CollectNvmeNamespaces()
+        {
+            var disks = result.Records.Where(row => row.Group == "Disk" && row.Status == "ok" &&
+                row.Fields.TryGetValue("Bus", out string bus) && bus == "17").ToArray();
+            foreach (var disk in disks)
+            {
+                if (!int.TryParse(disk.Fields["DiskNumber"], NumberStyles.None, CultureInfo.InvariantCulture, out int number))
+                    continue;
+
+                Run("NvmeNamespace", () =>
+                {
+                    var identity = NvmeIdentity.Read(number);
+                    if (identity == null || First(identity.NamespaceId, identity.Nguid, identity.Eui64) == null)
+                        Missing("NvmeNamespace", "unavailable", disk.Key);
+                    else
+                        Add("NvmeNamespace", disk.Key, "DiskNumber", disk.Fields["DiskNumber"],
+                            "NamespaceId", identity.NamespaceId, "Source", identity.NamespaceIdSource, "Nguid", identity.Nguid, "Eui64", identity.Eui64);
+                }, disk.Key);
             }
         }
 
@@ -242,24 +267,29 @@ namespace WindowsDeviceSnapshot
             });
         }
 
-        private void Run(string group, Action action)
+        private void Run(string group, Action action, string key = null)
         {
             try { action(); }
             catch (Exception error) when (error is UnauthorizedAccessException || error is System.Security.SecurityException)
             {
-                Missing(group, "access denied");
+                Missing(group, "access denied", key);
             }
             catch (ManagementException error)
             {
                 string status = error.ErrorCode == ManagementStatus.AccessDenied ? "access denied" :
                     error.ErrorCode == ManagementStatus.InvalidClass || error.ErrorCode == ManagementStatus.InvalidNamespace
                         ? "unavailable" : "read failed";
-                Missing(group, status);
+                Missing(group, status, key);
             }
-            catch (Exception error) when (error is IOException || error is InvalidOperationException ||
-                                          error is COMException || error is System.ComponentModel.Win32Exception)
+            catch (System.ComponentModel.Win32Exception error)
             {
-                Missing(group, "read failed");
+                string status = error.NativeErrorCode == 5 ? "access denied" :
+                    error.NativeErrorCode == 1 || error.NativeErrorCode == 50 ? "unavailable" : "read failed";
+                Missing(group, status, key);
+            }
+            catch (Exception error) when (error is IOException || error is InvalidOperationException || error is COMException)
+            {
+                Missing(group, "read failed", key);
             }
         }
 

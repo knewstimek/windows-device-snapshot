@@ -9,7 +9,7 @@ namespace WindowsDeviceSnapshot
         internal static readonly string[] Groups =
         {
             "System", "Board", "BIOS", "Chassis", "Windows", "Account", "Network", "PhysicalDisk", "Disk",
-            "Partition", "Volume", "CPU", "GPU", "Nvidia", "Monitor", "USB", "TPM", "PublisherId", "SSH", "App"
+            "Partition", "Volume", "NvmeNamespace", "Memory", "CPU", "GPU", "Nvidia", "Monitor", "USB", "TPM", "PublisherId", "SSH", "App"
         };
 
         internal static readonly HashSet<string> FieldNames = new HashSet<string>(StringComparer.Ordinal)
@@ -20,7 +20,8 @@ namespace WindowsDeviceSnapshot
             "Enabled", "InstanceId", "State", "Bus", "HardwareId", "DiskGuid", "DiskNumber",
             "DiskIdentity", "PartitionNumber", "PartitionGuid", "PartitionStyle", "DriveLetter",
             "FileSystem", "VolumeSerial", "InventoryId", "Capacity", "ProcessorId", "Architecture",
-            "BoardSerial", "Fingerprint", "KeyType", "EkBlobSha256", "Source", "PublisherSystemId"
+            "BoardSerial", "Fingerprint", "KeyType", "EkBlobSha256", "Source", "PublisherSystemId",
+            "Slot", "PartNumber", "NamespaceId", "Nguid", "Eui64"
         };
 
         private static readonly HashSet<string> Statuses = new HashSet<string>(StringComparer.Ordinal)
