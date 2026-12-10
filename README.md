@@ -4,6 +4,18 @@ Capture Windows device and installation identifiers and compare them before and 
 
 The read-only x64 C# console app targets .NET Framework 4.8. It runs as an ordinary executable and does not invoke PowerShell scripts or change execution policies. Build with a .NET SDK and the .NET Framework 4.8 targeting pack.
 
+## Open the console menu
+
+Double-click `DeviceSnapshot.exe`, or run it without arguments in a terminal. It reads this PC, displays a summary without raw identifiers, and waits for a numbered choice.
+
+1. Rescan and show summary
+2. Save a private snapshot
+3. Compare a saved snapshot with this PC
+4. Command-line help
+5. Exit
+
+Saving a private snapshot requires a file path. Comparing hides exact values unless you choose to show them. Use `--menu` to explicitly request the menu when input is redirected.
+
 ## Capture and compare
 
 Save both private snapshots somewhere that will survive the reinstall, such as an external drive. The application does not automatically upload or transmit snapshots. Output paths must be new.

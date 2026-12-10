@@ -15,6 +15,9 @@ namespace WindowsDeviceSnapshot
 
         private static int Main(string[] args)
         {
+            if (args.Length == 0 && !Console.IsInputRedirected || args.Length == 1 && args[0] == "--menu")
+                return Menu();
+
             try
             {
                 switch (args.FirstOrDefault())
@@ -38,7 +41,7 @@ namespace WindowsDeviceSnapshot
                         if (before.Redacted)
                             return PrivateComparisonRequired();
                         var after = args[2] == "--current"
-                            ? WindowsCollector.Capture(before.Records.Any(row => row.Group == "App" && row.Status != "not collected"))
+                            ? CaptureCurrent(before)
                             : Read(args[2]);
                         return Compare(before, after, args.Length == 4);
                     case "--help":
@@ -48,16 +51,121 @@ namespace WindowsDeviceSnapshot
                         return Usage(2);
                 }
             }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
-                                          error is ArgumentException || error is InvalidOperationException)
+            catch (Exception error) when (IsCommandError(error))
             {
-                Console.Error.WriteLine("Unable to complete the command (" + error.GetType().Name + "). Check paths, permissions and snapshot format.");
+                PrintCommandError(error);
                 return 2;
             }
         }
 
+        private static bool IsCommandError(Exception error)
+        {
+            return error is IOException || error is UnauthorizedAccessException ||
+                   error is ArgumentException || error is InvalidOperationException;
+        }
+
+        private static void PrintCommandError(Exception error)
+        {
+            Console.Error.WriteLine("Unable to complete the command (" + error.GetType().Name + "). Check paths, permissions and snapshot format.");
+        }
+
+        private static int Menu()
+        {
+            Console.WriteLine("Windows Device Snapshot");
+            Snapshot current = null;
+            try { current = ScanAndSummarize(); }
+            catch (Exception error) when (IsCommandError(error)) { PrintCommandError(error); }
+
+            while (true)
+            {
+                Console.WriteLine();
+                Console.WriteLine("1. Rescan and show summary");
+                Console.WriteLine("2. Save a private snapshot");
+                Console.WriteLine("3. Compare a saved snapshot with this PC");
+                Console.WriteLine("4. Command-line help");
+                Console.WriteLine("5. Exit");
+                Console.Write("Choose 1-5: ");
+                string choice = Console.ReadLine();
+                if (choice == null || choice.Trim() == "5")
+                    return 0;
+
+                try
+                {
+                    switch (choice.Trim())
+                    {
+                        case "1":
+                            current = ScanAndSummarize();
+                            break;
+                        case "2":
+                            var output = ReadMenuPath("New file path (.snapshot.json), or Enter to go back: ");
+                            if (output == null)
+                                break;
+                            if (current == null)
+                                current = ScanAndSummarize();
+                            Write(output, current);
+                            Console.WriteLine("Saved private snapshot. Keep this file local.");
+                            break;
+                        case "3":
+                            var input = ReadMenuPath("Saved private snapshot path, or Enter to go back: ");
+                            if (input == null)
+                                break;
+                            var before = Read(input);
+                            if (before.Redacted)
+                            {
+                                PrivateComparisonRequired();
+                                break;
+                            }
+                            Console.Write("Show private values in this window? [y/N]: ");
+                            string confirmation = Console.ReadLine();
+                            if (confirmation == null)
+                                return 0;
+                            Console.WriteLine("Reading this PC...");
+                            Compare(before, CaptureCurrent(before), confirmation.Trim().Equals("y", StringComparison.OrdinalIgnoreCase));
+                            break;
+                        case "4":
+                            Usage(0);
+                            break;
+                        default:
+                            Console.WriteLine("Enter a number from 1 to 5.");
+                            break;
+                    }
+                }
+                catch (Exception error) when (IsCommandError(error)) { PrintCommandError(error); }
+            }
+        }
+
+        private static string ReadMenuPath(string prompt)
+        {
+            Console.Write(prompt);
+            string path = Console.ReadLine()?.Trim();
+            if (string.IsNullOrEmpty(path))
+                return null;
+            if (path.Length >= 2 && path[0] == '"' && path[path.Length - 1] == '"')
+                path = path.Substring(1, path.Length - 2);
+            return string.IsNullOrWhiteSpace(path) ? null : path;
+        }
+
+        private static Snapshot ScanAndSummarize()
+        {
+            Console.WriteLine("Reading this PC...");
+            var snapshot = WindowsCollector.Capture(false);
+            foreach (var group in snapshot.Records.GroupBy(record => record.Group))
+            {
+                var statuses = group.GroupBy(record => record.Status)
+                    .Select(status => status.Key + "=" + status.Count().ToString(CultureInfo.InvariantCulture));
+                Console.WriteLine(group.Key + ": " + string.Join(", ", statuses));
+            }
+            return snapshot;
+        }
+
+        private static Snapshot CaptureCurrent(Snapshot baseline)
+        {
+            return WindowsCollector.Capture(baseline.Records.Any(row => row.Group == "App" && row.Status != "not collected"));
+        }
+
         private static int Usage(int code)
         {
+            Console.WriteLine("DeviceSnapshot [--menu]  Opens the numbered menu in a console.");
             Console.WriteLine("DeviceSnapshot capture OUTPUT [--include-identifiers] [--include-apps]");
             Console.WriteLine("DeviceSnapshot compare BEFORE (AFTER | --current) [--show-values]");
             Console.WriteLine("DeviceSnapshot share INPUT OUTPUT");
