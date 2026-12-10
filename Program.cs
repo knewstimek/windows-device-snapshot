@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -32,8 +33,14 @@ namespace WindowsDeviceSnapshot
                         Write(args[2], Read(args[1]).ForSharing());
                         Console.WriteLine("Saved redacted snapshot.");
                         return 0;
-                    case "compare" when args.Length == 3:
-                        return Compare(Read(args[1]), Read(args[2]));
+                    case "compare" when args.Length == 3 || args.Length == 4 && args[3] == "--show-values":
+                        var before = Read(args[1]);
+                        if (before.Redacted)
+                            return PrivateComparisonRequired();
+                        var after = args[2] == "--current"
+                            ? WindowsCollector.Capture(before.Records.Any(row => row.Group == "App" && row.Status != "not collected"))
+                            : Read(args[2]);
+                        return Compare(before, after, args.Length == 4);
                     case "--help":
                     case "-h":
                         return Usage(0);
@@ -52,7 +59,7 @@ namespace WindowsDeviceSnapshot
         private static int Usage(int code)
         {
             Console.WriteLine("DeviceSnapshot capture OUTPUT [--include-identifiers] [--include-apps]");
-            Console.WriteLine("DeviceSnapshot compare BEFORE AFTER");
+            Console.WriteLine("DeviceSnapshot compare BEFORE (AFTER | --current) [--show-values]");
             Console.WriteLine("DeviceSnapshot share INPUT OUTPUT");
             return code;
         }
@@ -96,13 +103,16 @@ namespace WindowsDeviceSnapshot
             }
         }
 
-        private static int Compare(Snapshot before, Snapshot after)
+        private static int PrivateComparisonRequired()
         {
-            if (before.Redacted || after.Redacted)
-            {
-                Console.Error.WriteLine("Comparison requires two private captures made with --include-identifiers.");
-                return 2;
-            }
+            Console.Error.WriteLine("Comparison requires a private baseline. Saved snapshots must be made with --include-identifiers.");
+            return 2;
+        }
+
+        private static int Compare(Snapshot before, Snapshot after, bool showValues)
+        {
+            if (after.Redacted)
+                return PrivateComparisonRequired();
 
             var result = new SortedDictionary<string, int>(StringComparer.Ordinal);
             foreach (var group in Snapshot.Groups)
@@ -111,9 +121,11 @@ namespace WindowsDeviceSnapshot
                 var newRows = after.Records.Where(row => row.Group == group).ToArray();
                 if (oldRows.Length + newRows.Length == 0)
                     continue;
-                var oldKeys = oldRows.ToLookup(row => row.Key, StringComparer.OrdinalIgnoreCase);
-                var newKeys = newRows.ToLookup(row => row.Key, StringComparer.OrdinalIgnoreCase);
-                bool incompleteGroup = oldRows.Concat(newRows).Any(row => row.Status != "ok" || string.IsNullOrWhiteSpace(row.Key));
+                var sharedInstances = group == "Network" ? SharedNetworkInstances(oldRows, newRows) : null;
+                string Key(Observation row) => ComparisonKey(row, sharedInstances);
+                var oldKeys = oldRows.ToLookup(Key, StringComparer.OrdinalIgnoreCase);
+                var newKeys = newRows.ToLookup(Key, StringComparer.OrdinalIgnoreCase);
+                bool incompleteGroup = oldRows.Concat(newRows).Any(row => row.Status != "ok" || Key(row) == null);
                 int number = 0;
                 foreach (var key in oldKeys.Select(entry => entry.Key).Union(newKeys.Select(entry => entry.Key), StringComparer.OrdinalIgnoreCase))
                 {
@@ -130,6 +142,8 @@ namespace WindowsDeviceSnapshot
                     if (left.Length == 0 || right.Length == 0)
                     {
                         Report(prefix, left.Length == 0 ? "added" : "removed", result);
+                        if (showValues)
+                            PrintRecordValues(left.Length == 0 ? right[0] : left[0]);
                         continue;
                     }
 
@@ -140,7 +154,9 @@ namespace WindowsDeviceSnapshot
                         string status = string.IsNullOrWhiteSpace(oldValue) || string.IsNullOrWhiteSpace(newValue)
                             ? "not compared"
                             : string.Equals(oldValue, newValue, StringComparison.Ordinal) ? "unchanged" : "changed";
-                        Report(prefix + " " + field, status, result);
+                        string detail = showValues && status == "changed"
+                            ? FormatValue(oldValue) + " -> " + FormatValue(newValue) : null;
+                        Report(prefix + " " + field, status, result, detail);
                     }
                 }
             }
@@ -149,12 +165,61 @@ namespace WindowsDeviceSnapshot
             return 0;
         }
 
-        private static void Report(string field, string status, IDictionary<string, int> totals)
+        private static HashSet<string> SharedNetworkInstances(Observation[] oldRows, Observation[] newRows)
+        {
+            // Prefer the Windows device instance when both snapshots identify it unambiguously.
+            // Keeping existing keys as a fallback also supports older captures without an instance ID.
+            var oldIds = oldRows.Select(InstanceId).Where(id => id != null).ToLookup(id => id, StringComparer.OrdinalIgnoreCase);
+            var newIds = newRows.Select(InstanceId).Where(id => id != null).ToLookup(id => id, StringComparer.OrdinalIgnoreCase);
+            return new HashSet<string>(oldIds.Where(group => group.Count() == 1 && newIds[group.Key].Count() == 1)
+                .Select(group => group.Key), StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static string InstanceId(Observation row)
+        {
+            return row.Status == "ok" && row.Fields.TryGetValue("InstanceId", out string value) &&
+                !string.IsNullOrWhiteSpace(value) ? value : null;
+        }
+
+        private static string ComparisonKey(Observation row, HashSet<string> sharedInstances)
+        {
+            string instanceId = sharedInstances == null ? null : InstanceId(row);
+            if (instanceId != null && sharedInstances.Contains(instanceId))
+                return "instance:" + instanceId;
+            return string.IsNullOrWhiteSpace(row.Key) ? null : "key:" + row.Key;
+        }
+
+        private static void PrintRecordValues(Observation record)
+        {
+            foreach (var field in record.Fields.Where(pair => Snapshot.FieldNames.Contains(pair.Key) &&
+                                                              !string.IsNullOrWhiteSpace(pair.Value)))
+                Console.WriteLine("  " + field.Key + ": " + FormatValue(field.Value));
+        }
+
+        private static string FormatValue(string value)
+        {
+            var escaped = new StringBuilder();
+            foreach (char character in value)
+            {
+                // Treat device and registry strings as data, including terminal and bidi controls.
+                var category = char.GetUnicodeCategory(character);
+                if (char.IsControl(character) || category == UnicodeCategory.Format ||
+                    category == UnicodeCategory.LineSeparator || category == UnicodeCategory.ParagraphSeparator)
+                    escaped.Append("\\u").Append(((int)character).ToString("X4", CultureInfo.InvariantCulture));
+                else if (character == '"' || character == '\\')
+                    escaped.Append('\\').Append(character);
+                else
+                    escaped.Append(character);
+            }
+            return "\"" + escaped + "\"";
+        }
+
+        private static void Report(string field, string status, IDictionary<string, int> totals, string detail = null)
         {
             totals.TryGetValue(status, out int count);
             totals[status] = count + 1;
             if (status != "unchanged")
-                Console.WriteLine(field + ": " + status);
+                Console.WriteLine(field + ": " + status + (detail == null ? "" : " " + detail));
         }
     }
 }

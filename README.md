@@ -12,10 +12,11 @@ Save both private snapshots somewhere that will survive the reinstall, such as a
 DeviceSnapshot.exe capture before.snapshot.json --include-identifiers
 DeviceSnapshot.exe capture after.snapshot.json --include-identifiers
 DeviceSnapshot.exe compare before.snapshot.json after.snapshot.json
+DeviceSnapshot.exe compare before.snapshot.json --current --show-values
 DeviceSnapshot.exe share after.snapshot.json share.json
 ```
 
-A plain `capture` produces a redacted inventory outline. `share` creates the same kind of outline from a private capture. Shared output contains only known category and field names and read statuses. It drops all field values, record keys and the capture timestamp. A redacted snapshot cannot be compared. The comparison of private snapshots prints field names and statuses, while exact values remain in the local JSON. Keep private snapshots out of Git and public issue reports even if you give them a different filename.
+A plain `capture` produces a redacted inventory outline. `share` creates the same kind of outline from a private capture. Shared output contains only known category and field names and read statuses. It drops all field values, record keys and the capture timestamp. A redacted snapshot cannot be compared. Comparison prints field names and statuses by default. Add `--show-values` to print the old and new values for changed fields and values for added or removed records in your local terminal. `--current` reads the current PC and compares in memory without saving a second snapshot. The utility observes changes made outside it. Keep private snapshots and value-bearing comparison output out of Git and public issue reports.
 
 ## What it reads
 
@@ -40,7 +41,7 @@ Partition #1 PartitionGuid: changed
 Summary: changed=2, unchanged=4
 ```
 
-The snapshots in [examples](examples) are synthetic and can be compared directly.
+The snapshots in [examples](examples) are synthetic. Running `DeviceSnapshot.exe compare examples/before.json examples/after.json --show-values` displays changes such as `Disk #1 Serial: changed "SYNTHETIC-SSD-ONE" -> "SYNTHETIC-SSD-TWO"`.
 
 ## Build
 
