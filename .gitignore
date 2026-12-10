@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.snapshot.json
+*.snapshot.json.*
+reports/
+artifacts/
